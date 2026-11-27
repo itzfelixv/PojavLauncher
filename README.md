@@ -98,6 +98,7 @@ If you need more control over the build process, follow these steps:
 * [x] Game surface zooming
 * [x] New input pipe rewritten to native code
 * [x] Rewritten entire controls system
+* [x] Ely.by account integration (Yggdrasil login with 2FA, skins, and authlib-injector)
 * [ ] More to come!
 
 ## Known Issues
