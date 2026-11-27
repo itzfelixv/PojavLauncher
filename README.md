@@ -14,10 +14,6 @@ PojavLauncher is a launcher that allows you to play Minecraft: Java Edition on y
 
 For more details, check out our [wiki](https://pojavlauncher.app/)!
 
-## Important Notes
-
-**PojavLauncher has been discontinued** and is no longer supported. Its successor is available [here](https://github.com/AngelAuraMC/Amethyst-Android).
-
 ## Table of Contents
 
 * [Introduction](#introduction)
@@ -99,6 +95,8 @@ If you need more control over the build process, follow these steps:
 * [x] New input pipe rewritten to native code
 * [x] Rewritten entire controls system
 * [x] Ely.by account integration (Yggdrasil login with 2FA, skins, and authlib-injector)
+* [x] Multi-renderer support: Holy GL4ES (16KB-aligned), Krypton Wrapper (NG-GL4ES), MobileGlues (+ SimpleFPEWrapper), Kopper Zink (Vulkan hardware WSI), Zink (Mesa 25.0.7), and LTW (OpenGL ES 3)
+* [x] Renderer & bridge optimizations: Custom AdrenoTools Turnip Vulkan driver loader, Adreno UBWC & sysmem workarounds, 120Hz+ high refresh rate surface voting, async BufferQueue VSync unlock, big-core CPU affinity, and Android 15+ 16KB page size support
 * [ ] More to come!
 
 ## Known Issues
@@ -136,6 +134,12 @@ PojavLauncher is licensed under [GNU LGPLv3](https://github.com/PojavLauncherTea
 * [bhook](https://github.com/bytedance/bhook) (Used for exit code trapping): [MIT license](https://github.com/bytedance/bhook/blob/main/LICENSE).
 * [libepoxy](https://github.com/anholt/libepoxy): [MIT License](https://github.com/anholt/libepoxy/blob/master/COPYING).
 * [virglrenderer](https://github.com/PojavLauncherTeam/virglrenderer): [MIT License](https://gitlab.freedesktop.org/virgl/virglrenderer/-/blob/master/COPYING).
+* [MojoLauncher](https://github.com/mojolauncher/mojolauncher): Renderer and native bridge enhancements (Mesa 25.0.7 OSMesa, Turnip, 16KB GL4ES, AdrenoTools driver manager, big-core affinity, and LTW/Zink fixes).
+* [Amethyst-Android](https://github.com/AngelAuraMC/Amethyst-Android): Kopper Zink / MobileGlues / SimpleFPEWrapper integration, 120Hz+ surface frame rate voting, UBWC auto-detection, and GLFW context version fixes.
+* [ZalithLauncher](https://github.com/ZalithLauncher/ZalithLauncher) & [ZalithLauncher2](https://github.com/ZalithLauncher/ZalithLauncher2): Kopper Zink and NG-GL4ES prebuilt libraries, async BufferQueue VSync unlock, and native surface lifecycle fixes.
+* [Krypton Wrapper (NG-GL4ES)](https://github.com/BZLZHH/NG-GL4ES): [MIT License](https://github.com/BZLZHH/NG-GL4ES/blob/main/LICENSE).
+* [MobileGlues](https://github.com/MobileGL-Dev/MobileGlues): [LGPL-2.1 License](https://github.com/MobileGL-Dev/MobileGlues/blob/dev-es/LICENSE).
+* [LTW (Large Thin Wrapper)](https://github.com/PojavLauncherTeam/LTW).
 * Thanks to [MCHeads](https://mc-heads.net) for providing Minecraft avatars.
 
 ## Roadmap
