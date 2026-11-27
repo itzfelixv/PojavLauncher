@@ -1,6 +1,7 @@
 package net.kdt.pojavlaunch;
 
 import static net.kdt.pojavlaunch.MainActivity.touchCharInput;
+import static net.kdt.pojavlaunch.Tools.LOCAL_RENDERER;
 import static net.kdt.pojavlaunch.utils.MCOptionUtils.getMcScale;
 import static org.lwjgl.glfw.CallbackBridge.sendMouseButton;
 import static org.lwjgl.glfw.CallbackBridge.windowHeight;
@@ -13,6 +14,7 @@ import android.graphics.SurfaceTexture;
 import android.os.Build;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -83,6 +85,7 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
     private TouchEventProcessor mCurrentTouchProcessor = mInGUIProcessor;
     private AndroidPointerCapture mPointerCapture;
     private boolean mLastGrabState = false;
+    boolean useSurfaceView = LauncherPreferences.PREF_USE_ALTERNATE_SURFACE;
 
     public MinecraftGLSurface(Context context) {
         this(context, null);
@@ -109,7 +112,9 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
     public void start(boolean isAlreadyRunning, AbstractTouchpad touchpad){
         if(Tools.isAndroid8OrHigher()) setUpPointerCapture(touchpad);
         mInGUIProcessor.setAbstractTouchpad(touchpad);
-        if(LauncherPreferences.PREF_USE_ALTERNATE_SURFACE){
+        String activeRenderer = LOCAL_RENDERER != null ? LOCAL_RENDERER : LauncherPreferences.PREF_RENDERER;
+        useSurfaceView = LauncherPreferences.PREF_USE_ALTERNATE_SURFACE && !"opengles3_desktopgl_zink_kopper".equals(activeRenderer);
+        if(useSurfaceView){
             SurfaceView surfaceView = new SurfaceView(getContext());
             mSurface = surfaceView;
 
@@ -358,7 +363,7 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
             Log.w("MGLSurface", "Attempt to refresh size on null surface");
             return;
         }
-        if(LauncherPreferences.PREF_USE_ALTERNATE_SURFACE){
+        if(useSurfaceView){
             SurfaceView view = (SurfaceView) mSurface;
             if(view.getHolder() != null){
                 view.getHolder().setFixedSize(windowWidth, windowHeight);
@@ -385,6 +390,16 @@ public class MinecraftGLSurface extends View implements GrabListener, DirectGame
         MCOptionUtils.set("overrideHeight", String.valueOf(windowHeight));
         MCOptionUtils.save();
         getMcScale();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && getDisplay() != null) {
+            float maxHz = 0f;
+            for (Display.Mode mode : getDisplay().getSupportedModes()) {
+                maxHz = Math.max(maxHz, mode.getRefreshRate());
+            }
+            if (maxHz > 0f) {
+                surface.setFrameRate(maxHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+            }
+        }
 
         JREUtils.setupBridgeWindow(surface);
 

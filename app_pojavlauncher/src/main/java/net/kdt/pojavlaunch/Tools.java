@@ -6,6 +6,7 @@ import static net.kdt.pojavlaunch.PojavApplication.sExecutorService;
 import static net.kdt.pojavlaunch.prefs.LauncherPreferences.PREF_IGNORE_NOTCH;
 import static net.kdt.pojavlaunch.prefs.LauncherPreferences.PREF_NOTCH_SIZE;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.NotificationChannel;
@@ -29,6 +30,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.ArrayMap;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -77,9 +80,11 @@ import org.apache.commons.io.IOUtils;
 import org.lwjgl.glfw.CallbackBridge;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -87,6 +92,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
@@ -134,6 +140,8 @@ public final class Tools {
     public static String CTRLMAP_PATH;
     public static String CTRLDEF_FILE;
     private static RenderersList sCompatibleRenderers;
+    public static File currentGameDir;
+    public static boolean useANGLE = false;
 
 
     private static File getPojavStorageRoot(Context ctx) {
@@ -205,6 +213,60 @@ public final class Tools {
         switchDemo(isDemoProfile(ctx));
     }
 
+    @SuppressLint("PrivateApi")
+    private static String systemPropertiesGet(String systemProperty) throws ReflectiveOperationException {
+        Class<?> cSystemProperties = Class.forName("android.os.SystemProperties");
+        Method get = cSystemProperties.getMethod("get", String.class);
+        return (String) get.invoke(null, systemProperty);
+    }
+
+    private static boolean isAdreno740() {
+        try (BufferedReader br = new BufferedReader(new FileReader("/sys/class/kgsl/kgsl-3d0/gpu_model"))) {
+            String gpuRenderer = br.readLine();
+            return gpuRenderer != null &&
+                    gpuRenderer.toLowerCase(Locale.ROOT).contains("adreno") &&
+                    gpuRenderer.contains("740");
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Detects whether the device is running OneUI on an Adreno 740 GPU, which requires
+     * FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1 to avoid Turnip rendering issues.
+     */
+    public static boolean shouldUseUBWC() {
+        try {
+            boolean isSamsung = Build.MANUFACTURER != null && Build.MANUFACTURER.equalsIgnoreCase("samsung");
+            String oneUi = systemPropertiesGet("ro.build.version.oneui");
+            boolean isOneUI = oneUi != null && !oneUi.trim().isEmpty();
+            return isOneUI && isSamsung && isAdreno740();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean hasMod(File gameDir, String... modNames) {
+        if (gameDir == null) return false;
+        File modsDir = new File(gameDir, "mods");
+        File[] mods = modsDir.listFiles(file -> file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".jar"));
+        if (mods == null) return false;
+        for (File file : mods) {
+            String name = file.getName().toLowerCase(Locale.ROOT);
+            for (String modName : modNames) {
+                if (name.contains(modName)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Check if Angelica is installed in the given game directory.
+     */
+    public static boolean hasAngelica(File gameDir) {
+        return hasMod(gameDir, "angelica");
+    }
+
     /**
      * Optimization mods based on Sodium can mitigate the render distance issue. Check if Sodium
      * or its derivative is currently installed to skip the render distance check.
@@ -212,16 +274,60 @@ public final class Tools {
      * @return whether sodium or a sodium-based mod is installed
      */
     private static boolean hasSodium(File gameDir) {
-        File modsDir = new File(gameDir, "mods");
-        File[] mods = modsDir.listFiles(file -> file.isFile() && file.getName().endsWith(".jar"));
-        if(mods == null) return false;
-        for(File file : mods) {
-            String name = file.getName();
-            if(name.contains("sodium") ||
-                    name.contains("embeddium") ||
-                    name.contains("rubidium")) return true;
+        return hasMod(gameDir, "sodium", "embeddium", "rubidium", "xenon");
+    }
+
+    private static boolean isCompatContext(JMinecraftVersionList.Version versionInfo) {
+        try {
+            Date releaseDate = DateUtils.getOriginalReleaseDate(versionInfo);
+            return releaseDate != null && DateUtils.dateBefore(releaseDate, 2021, 4, 7);
+        } catch (ParseException e) {
+            Log.w("Tools", "Failed to determine compat context date", e);
+            return false;
         }
-        return false;
+    }
+
+    private static boolean isGl4esCompatible(JMinecraftVersionList.Version versionInfo) {
+        try {
+            Date releaseDate = DateUtils.getOriginalReleaseDate(versionInfo);
+            return releaseDate == null || DateUtils.dateBefore(releaseDate, 2025, 0, 7);
+        } catch (ParseException e) {
+            Log.w("Tools", "Failed to determine GL4ES compatibility date", e);
+            return true;
+        }
+    }
+
+    /**
+     * Decrease cloud rendering distance on ARM Mali/Immortalis GPUs to avoid the LTW death-cloud slowdown.
+     */
+    private static void fixDeathCloud() {
+        if (!GLInfoUtils.getGlInfo().isArm()) return;
+        try {
+            MCOptionUtils.load();
+            String cloudRangeStr = MCOptionUtils.get("cloudRange");
+            int cloudRange = 128;
+            if (cloudRangeStr != null) {
+                try {
+                    cloudRange = Integer.parseInt(cloudRangeStr);
+                } catch (NumberFormatException ignored) {}
+            }
+            if (cloudRange <= 64) return;
+            MCOptionUtils.set("cloudRange", "64");
+            MCOptionUtils.save();
+        } catch (Exception e) {
+            Log.e("Tools", "Failed to fix cloudRange setting", e);
+        }
+    }
+
+    private static void setActiveRenderer(String rendererId) {
+        LOCAL_RENDERER = rendererId;
+        try {
+            if (rendererId != null) {
+                Os.setenv("POJAV_RENDERER", rendererId, true);
+            }
+        } catch (ErrnoException e) {
+            Log.w("Tools", "Failed to update POJAV_RENDERER", e);
+        }
     }
 
     /**
@@ -240,10 +346,19 @@ public final class Tools {
         return info.isAdreno() && info.glesMajorVersion >= 3;
     }
 
-    private static boolean checkRenderDistance(File gamedir) {
+    private static boolean checkRenderDistance(File gamedir, JMinecraftVersionList.Version versionInfo) {
         if(!"opengles3_ltw".equals(Tools.LOCAL_RENDERER)) return false;
+        if(useANGLE) return false;
         if(!affectedByRenderDistanceIssue()) return false;
         if(hasSodium(gamedir)) return false;
+        try {
+            Date releaseDate = DateUtils.getOriginalReleaseDate(versionInfo);
+            if(releaseDate != null && !DateUtils.dateBefore(releaseDate, 2025, 2, 25)) {
+                return false;
+            }
+        } catch (ParseException e) {
+            Log.w("Tools", "Failed to determine release date for render distance check", e);
+        }
 
         int renderDistance;
         try {
@@ -286,7 +401,53 @@ public final class Tools {
         }
         LauncherProfiles.load();
         File gamedir = Tools.getGameDirPath(minecraftProfile);
-        if(checkRenderDistance(gamedir)) {
+        currentGameDir = gamedir;
+        boolean angleRequested = useANGLE || (LauncherPreferences.DEFAULT_PREF != null
+                && LauncherPreferences.DEFAULT_PREF.getBoolean("use_angle", false));
+        JMinecraftVersionList.Version versionInfo = Tools.getVersionInfo(versionId);
+
+        // NG-GL4ES requires Android 8.0+ (API 26) libc symbols (nl_langinfo@LIBC_O)
+        if ("opengles3_nggl4es".equals(LOCAL_RENDERER) && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            setActiveRenderer("opengles2");
+        }
+
+        // Pre-1.17 LTW check: fallback to GL4ES on compatibility context unless Angelica is present
+        if ("opengles3_ltw".equals(LOCAL_RENDERER) && isCompatContext(versionInfo) && !hasAngelica(gamedir)) {
+            setActiveRenderer("opengles2");
+        }
+
+        // GL4ES 1.21.5+ / Sodium 1.17+ guard
+        if ("opengles2".equals(LOCAL_RENDERER)) {
+            boolean incompatibleVersion = !isGl4esCompatible(versionInfo);
+            boolean incompatibleSodium = !isCompatContext(versionInfo) && hasSodium(gamedir);
+            if (incompatibleVersion || incompatibleSodium) {
+                String replacement = null;
+                if (checkRendererCompatible(activity, "opengles3_ltw")) {
+                    replacement = "opengles3_ltw";
+                } else if (checkRendererCompatible(activity, "opengles3_mobileglues")) {
+                    replacement = "opengles3_mobileglues";
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        && checkRendererCompatible(activity, "opengles3_nggl4es")) {
+                    replacement = "opengles3_nggl4es";
+                }
+                if (replacement == null) {
+                    int errRes = incompatibleSodium ? R.string.compat_sodium_not_supported : R.string.compat_version_not_supported;
+                    LifecycleAwareAlertDialog.DialogCreator dialogCreator = (alertDialog, dialogBuilder) ->
+                            dialogBuilder.setMessage(activity.getString(errRes))
+                                    .setCancelable(false)
+                                    .setPositiveButton(android.R.string.ok, (d, w) -> {});
+                    LifecycleAwareAlertDialog.haltOnDialog(activity.getLifecycle(), activity, dialogCreator);
+                    return;
+                }
+                setActiveRenderer(replacement);
+                String switchedRenderer = replacement;
+                runOnUiThread(() -> Toast.makeText(activity, activity.getString(R.string.renderer_autoswitch_toast, switchedRenderer), Toast.LENGTH_LONG).show());
+            }
+        }
+
+        useANGLE = angleRequested && ("opengles2".equals(LOCAL_RENDERER) || "opengles3_nggl4es".equals(LOCAL_RENDERER));
+
+        if(checkRenderDistance(gamedir, versionInfo)) {
             LifecycleAwareAlertDialog.DialogCreator dialogCreator = ((alertDialog, dialogBuilder) ->
                     dialogBuilder.setMessage(activity.getString(R.string.ltw_render_distance_warning_msg))
                             .setPositiveButton(android.R.string.ok, (d, w)->{}));
@@ -302,9 +463,19 @@ public final class Tools {
             }
         }
 
+        if ("opengles3_ltw".equals(LOCAL_RENDERER)) {
+            fixDeathCloud();
+            if (GLInfoUtils.getGlInfo().forcedMsaa) {
+                LifecycleAwareAlertDialog.DialogCreator dialogCreator = (alertDialog, dialogBuilder) ->
+                        dialogBuilder.setMessage(activity.getString(R.string.ltw_4x_msaa_warning_msg))
+                                .setPositiveButton(android.R.string.ok, (d, w) -> {});
+                if (LifecycleAwareAlertDialog.haltOnDialog(activity.getLifecycle(), activity, dialogCreator)) {
+                    return;
+                }
+            }
+        }
 
         Runtime runtime = MultiRTUtils.forceReread(Tools.pickRuntime(minecraftProfile, versionJavaRequirement));
-        JMinecraftVersionList.Version versionInfo = Tools.getVersionInfo(versionId);
 
 
         // Pre-process specific files
@@ -1376,15 +1547,24 @@ public final class Tools {
         // Currently, only 32-bit x86 does not have the Zink binary
         boolean deviceHasZinkBinary = !(Architecture.is32BitsDevice() && Architecture.isx86Device());
         boolean deviceHasOpenGLES3 = JREUtils.getDetectedVersion() >= 3;
+        boolean appHasOSMesa = new File(Tools.NATIVE_LIB_DIR, "libOSMesa.so").exists();
+        boolean appHasKopperZink = new File(Tools.NATIVE_LIB_DIR, "libEGL_mesa.so").exists()
+                && new File(Tools.NATIVE_LIB_DIR, "libglxshim.so").exists();
         // LTW is an optional proprietary dependency
         boolean appHasLtw = new File(Tools.NATIVE_LIB_DIR, "libltw.so").exists();
+        boolean appHasNgGl4es = new File(Tools.NATIVE_LIB_DIR, "libng_gl4es.so").exists();
+        boolean appHasMobileGlues = new File(Tools.NATIVE_LIB_DIR, "libmobileglues.so").exists();
         List<String> rendererIds = new ArrayList<>(defaultRenderers.length);
         List<String> rendererNames = new ArrayList<>(defaultRendererNames.length);
         for(int i = 0; i < defaultRenderers.length; i++) {
             String rendererId = defaultRenderers[i];
-            if(rendererId.contains("vulkan") && !deviceHasVulkan) continue;
+            if((rendererId.contains("vulkan") || rendererId.contains("zink")) && !deviceHasVulkan) continue;
             if(rendererId.contains("zink") && !deviceHasZinkBinary) continue;
+            if("vulkan_zink".equals(rendererId) && !appHasOSMesa) continue;
+            if("opengles3_desktopgl_zink_kopper".equals(rendererId) && !appHasKopperZink) continue;
             if(rendererId.contains("ltw") && (!deviceHasOpenGLES3 || !appHasLtw)) continue;
+            if("opengles3_nggl4es".equals(rendererId) && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !deviceHasOpenGLES3 || !appHasNgGl4es)) continue;
+            if("opengles3_mobileglues".equals(rendererId) && (!deviceHasOpenGLES3 || !appHasMobileGlues)) continue;
             rendererIds.add(rendererId);
             rendererNames.add(defaultRendererNames[i]);
         }

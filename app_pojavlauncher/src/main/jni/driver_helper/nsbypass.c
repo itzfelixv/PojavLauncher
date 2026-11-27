@@ -52,12 +52,19 @@ struct android_namespace_t* local_android_create_namespace(
     return android_create_namespace(name, ld_library_path, default_library_path, type, permitted_when_isolated_path, parent, caller);
 }
 
+static void mprotect_aligned(void* patch_address, size_t len, int prot) {
+    long page_size = sysconf(_SC_PAGESIZE);
+    if(page_size <= 0) page_size = 4096;
+    uintptr_t mask = (uintptr_t)(page_size - 1);
+    uintptr_t aligned_addr = ((uintptr_t) patch_address) & ~mask;
+    size_t protect_len = (size_t)(((uintptr_t) patch_address + len - aligned_addr + mask) & ~mask);
+    mprotect((void*)aligned_addr, protect_len, prot);
+}
+
 // Find the first "branch to label" function in the function provided in func_start
 static void* find_branch_label(void* func_start) {
-    // round down the pointer to get the start of the function's page
-    void* func_page_start = (void*)(((uintptr_t)func_start) & ~(PAGE_SIZE-1));
     // remap to r-x to bypass "execute only" protections on MIUI
-    mprotect(func_page_start, PAGE_SIZE, PROT_READ | PROT_EXEC);
+    mprotect_aligned(func_start, 64, PROT_READ | PROT_EXEC);
     uint32_t* bl_addr = func_start;
     // search for the "branch to label" opcode
     while((*bl_addr & OP_MS) != BL_OP) {
@@ -74,7 +81,7 @@ bool linker_ns_load(const char* lib_search_path) {
 #else
     loader_dlopen_t loader_dlopen = find_branch_label(&dlopen);
     // reprotecting the functions removes protection from indirect jumps
-    mprotect(loader_dlopen, PAGE_SIZE, PROT_WRITE | PROT_READ | PROT_EXEC);
+    mprotect_aligned(loader_dlopen, sizeof(void*), PROT_WRITE | PROT_READ | PROT_EXEC);
     void* ld_android_handle = loader_dlopen("ld-android.so", RTLD_LAZY, &dlopen);
     if(ld_android_handle == NULL) {
         return false;
@@ -93,7 +100,7 @@ bool linker_ns_load(const char* lib_search_path) {
                                                       full_path,
                                                       full_path,
                                                       3 /* TYPE_SHAFED | TYPE_ISOLATED */,
-                                                      "/system/:/data/:/vendor/:/apex/", NULL);
+                                                      "/system/:/system_ext/:/data/:/vendor/:/apex/", NULL);
     // THIS IS VERY IMPORTANT and how I trolled FoldCraft:
     // You need to link the new driver_namespace with NULL and and add ld-android.so
     // in the link list, to pass through the driver_namespace correctly.

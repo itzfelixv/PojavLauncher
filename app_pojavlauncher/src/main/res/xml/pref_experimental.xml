@@ -14,6 +14,20 @@
             android:key="bigCoreAffinity"
             android:title="@string/preference_force_big_core_title"
             android:summary="@string/preference_force_big_core_desc" />
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="freedrenoSysmem"
+            android:title="@string/preference_sysmem_title"
+            android:summary="@string/preference_sysmem_summary" />
+        <SwitchPreference
+            android:defaultValue="false"
+            android:key="ubwcWorkaround"
+            android:title="@string/preference_ubwc_title"
+            android:summary="@string/preference_ubwc_summary" />
+        <Preference
+            android:key="customVulkanDriverPref"
+            android:title="@string/preference_vulkan_driver_title"
+            android:summary="@string/preference_vulkan_driver_summary" />
 
     </PreferenceCategory>
 </PreferenceScreen>

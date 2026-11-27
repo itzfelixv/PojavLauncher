@@ -16,6 +16,7 @@ import org.lwjgl.system.*;
 import org.lwjgl.system.MemoryUtil;
 
 import static org.lwjgl.opengl.GL20.*;
+import static org.lwjgl.opengl.GL30.*;
 import static org.lwjgl.system.APIUtil.*;
 import static org.lwjgl.system.Checks.*;
 import static org.lwjgl.system.JNI.*;
@@ -511,6 +512,7 @@ public class GLFW
     public static boolean mGLFWIsInputReady;
     private static boolean mGLFWInputPumping;
     private static boolean mGLFWWindowVisibleOnCreation = true;
+    private static int mGLFWClientAPI = GLFW_OPENGL_API;
     public static final ByteBuffer keyDownBuffer = ByteBuffer.allocateDirect(317);
     public static final ByteBuffer mouseDownBuffer = ByteBuffer.allocateDirect(8);
 
@@ -986,6 +988,13 @@ public class GLFW
     public static long nglfwCreateContext(long share) {
         return invokePP(share, Functions.CreateContext);
     }
+    private static boolean isValidHigherGLVersion(int parsedMajor, int parsedMinor, int currentMajor, int currentMinor) {
+        if (parsedMajor < 3 || parsedMajor > 4) return false;
+        int maxMinor = (parsedMajor == 3) ? 3 : 6;
+        if (parsedMinor < 0 || parsedMinor > maxMinor) return false;
+        return parsedMajor > currentMajor || (parsedMajor == currentMajor && parsedMinor > currentMinor);
+    }
+
     public static long glfwCreateWindow(int width, int height, CharSequence title, long monitor, long share) {
         // Create an ACTUAL EGL context
         long ptr = nglfwCreateContext(share);
@@ -997,6 +1006,72 @@ public class GLFW
         win.width = mGLFWWindowWidth;
         win.height = mGLFWWindowHeight;
         win.title = title;
+
+        int glMajor = 3;
+        int glMinor = 3;
+        String glDriver = System.getenv("POJAV_RENDERER");
+        if ("vulkan_zink".equals(glDriver) || "opengles3_desktopgl_zink_kopper".equals(glDriver)) {
+            glMajor = 4;
+            glMinor = 6;
+        } else if ("opengles3_mobileglues".equals(glDriver)) {
+            glMajor = 4;
+            glMinor = 0;
+        }
+
+        if (mGLFWClientAPI != GLFW_NO_API) {
+            FunctionProvider functionProvider = org.lwjgl.opengl.GL.getFunctionProvider();
+            if (functionProvider != null) {
+                long oldPtr = glfwGetCurrentContext();
+                glfwMakeContextCurrent(ptr);
+                try {
+                    long GetError = functionProvider.getFunctionAddress("glGetError");
+                    long GetString = functionProvider.getFunctionAddress("glGetString");
+                    long GetIntegerv = functionProvider.getFunctionAddress("glGetIntegerv");
+
+                    if (GetString != 0L) {
+                        String versionString = memUTF8Safe(callP(GL_VERSION, GetString));
+                        if (versionString != null) {
+                            try {
+                                APIVersion apiVersion = apiParseVersion(versionString);
+                                int parsedGlMajor = apiVersion.major;
+                                int parsedGlMinor = apiVersion.minor;
+                                if (isValidHigherGLVersion(parsedGlMajor, parsedGlMinor, glMajor, glMinor)) {
+                                    glMajor = parsedGlMajor;
+                                    glMinor = parsedGlMinor;
+                                }
+                                System.out.println("Driver " + glDriver + " GL string returned " + parsedGlMajor + "." + parsedGlMinor);
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+
+                    if (GetIntegerv != 0L && GetError != 0L) {
+                        try (MemoryStack stack = stackPush()) {
+                            callI(GetError);
+                            IntBuffer version = stack.ints(0, 0);
+                            callPV(GL_MAJOR_VERSION, memAddress(version, 0), GetIntegerv);
+                            boolean majorOk = callI(GetError) == GL_NO_ERROR;
+                            callPV(GL_MINOR_VERSION, memAddress(version, 1), GetIntegerv);
+                            boolean minorOk = callI(GetError) == GL_NO_ERROR;
+                            if (majorOk && minorOk) {
+                                int parsedGlMajor = version.get(0);
+                                int parsedGlMinor = version.get(1);
+                                if (isValidHigherGLVersion(parsedGlMajor, parsedGlMinor, glMajor, glMinor)) {
+                                    glMajor = parsedGlMajor;
+                                    glMinor = parsedGlMinor;
+                                }
+                                System.out.println("Driver " + glDriver + " GL version returned " + parsedGlMajor + "." + parsedGlMinor);
+                            }
+                        }
+                    }
+                    System.out.println("Using GL version " + glMajor + "." + glMinor + " for GLFW window context!");
+                } finally {
+                    glfwMakeContextCurrent(oldPtr);
+                }
+            }
+        }
+
+        win.windowAttribs.put(GLFW_CONTEXT_VERSION_MAJOR, glMajor);
+        win.windowAttribs.put(GLFW_CONTEXT_VERSION_MINOR, glMinor);
 
         mGLFWWindowMap.put(ptr, win);
         mainContext = ptr;
@@ -1025,6 +1100,7 @@ public class GLFW
 
     public static void glfwDefaultWindowHints() {
         mGLFWWindowVisibleOnCreation = true;
+        mGLFWClientAPI = GLFW_OPENGL_API;
     }
 
     public static void glfwGetWindowSize(long window, IntBuffer width, IntBuffer height) {
@@ -1064,6 +1140,9 @@ public class GLFW
         if (hint == GLFW_VISIBLE) {
             mGLFWWindowVisibleOnCreation = value == GLFW_TRUE;
             return;
+        }
+        if (hint == GLFW_CLIENT_API) {
+            mGLFWClientAPI = value;
         }
         long __functionAddress = Functions.SetWindowHint;
         invokeV(hint, value, __functionAddress);

@@ -224,8 +224,11 @@ struct ANativeWindow_real
 // endregion
 
 void setNativeWindowSwapInterval(struct ANativeWindow* nativeWindow, int swapInterval) {
-    if(!getenv("POJAV_VSYNC_IN_ZINK")) {
+    if(nativeWindow == NULL) {
         return;
+    }
+    if(getenv("POJAV_VSYNC_IN_ZINK") == NULL) {
+        swapInterval = 0;
     }
     struct ANativeWindow_real* nativeWindowReal = (struct ANativeWindow_real*) nativeWindow;
     if(nativeWindowReal->common.magic != ANDROID_NATIVE_WINDOW_MAGIC) {
@@ -236,6 +239,9 @@ void setNativeWindowSwapInterval(struct ANativeWindow* nativeWindow, int swapInt
     if(nativeWindowReal->common.version != sizeof(struct ANativeWindow_real)) {
         LOGW("ANativeWindow version does not match. Expected %i, got %i",
                             sizeof(struct ANativeWindow_real), nativeWindowReal->common.version);
+        return;
+    }
+    if(nativeWindowReal->setSwapInterval == NULL) {
         return;
     }
     int error;

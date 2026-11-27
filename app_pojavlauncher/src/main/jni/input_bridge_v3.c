@@ -34,12 +34,14 @@
 
 #define TRY_ATTACH_ENV(env_name, vm, error_message, then) JNIEnv* env_name;\
 do {                                                                       \
-    env_name = get_attached_env(vm);                                       \
+    env_name = ((vm) != NULL) ? get_attached_env(vm) : NULL;               \
     if(env_name == NULL) {                                                 \
-        printf(error_message);                                             \
+        printf("%s", error_message);                                       \
         then                                                               \
     }                                                                      \
 } while(0)
+
+__thread bool glfw_main_thread = false;
 
 static void registerFunctions(JNIEnv *env);
 
@@ -103,20 +105,37 @@ ADD_CALLBACK_WWIN(Scroll)
 
 #undef ADD_CALLBACK_WWIN
 
-void updateMonitorSize(int width, int height) {
-    (*pojav_environ->glfwThreadVmEnv)->CallStaticVoidMethod(pojav_environ->glfwThreadVmEnv, pojav_environ->vmGlfwClass, pojav_environ->method_internalChangeMonitorSize, width, height);
+void updateMonitorSize(JNIEnv *env, int width, int height) {
+    if(env == NULL || pojav_environ->vmGlfwClass == NULL || pojav_environ->method_internalChangeMonitorSize == NULL) return;
+    (*env)->CallStaticVoidMethod(env, pojav_environ->vmGlfwClass, pojav_environ->method_internalChangeMonitorSize, width, height);
 }
-void updateWindowSize(void* window) {
-    (*pojav_environ->glfwThreadVmEnv)->CallStaticVoidMethod(pojav_environ->glfwThreadVmEnv, pojav_environ->vmGlfwClass, pojav_environ->method_internalWindowSizeChanged, (jlong)window);
+void updateWindowSize(JNIEnv *env, void* window) {
+    if(env == NULL || pojav_environ->vmGlfwClass == NULL || pojav_environ->method_internalWindowSizeChanged == NULL) return;
+    (*env)->CallStaticVoidMethod(env, pojav_environ->vmGlfwClass, pojav_environ->method_internalWindowSizeChanged, (jlong)window);
+}
+
+static JNIEnv* get_glfw_thread_env(void) {
+    if(glfw_main_thread) {
+        return pojav_environ->glfwThreadVmEnv;
+    }
+    if(pojav_environ->runtimeJavaVMPtr == NULL) {
+        return NULL;
+    }
+    JNIEnv *env = NULL;
+    if((*pojav_environ->runtimeJavaVMPtr)->GetEnv(pojav_environ->runtimeJavaVMPtr, (void**) &env, JNI_VERSION_1_6) != JNI_OK) {
+        return NULL;
+    }
+    return env;
 }
 
 void pojavPumpEvents(void* window) {
+    JNIEnv *env = get_glfw_thread_env();
     if(pojav_environ->shouldUpdateMouse) {
         pojav_environ->GLFW_invoke_CursorPos(window, floor(pojav_environ->cursorX),
                                              floor(pojav_environ->cursorY));
     }
     if(pojav_environ->shouldUpdateMonitorSize) {
-        updateWindowSize(window);
+        updateWindowSize(env, window);
     }
 
     size_t index = pojav_environ->outEventIndex;
@@ -152,6 +171,7 @@ void pojavPumpEvents(void* window) {
 
 /** Prepare the library for sending out callbacks to all windows */
 void pojavStartPumping() {
+    JNIEnv *env = get_glfw_thread_env();
     size_t counter = atomic_load_explicit(&pojav_environ->eventCounter, memory_order_acquire);
     size_t index = pojav_environ->outEventIndex;
 
@@ -171,7 +191,7 @@ void pojavStartPumping() {
     }
     if(pojav_environ->shouldUpdateMonitorSize) {
         // Perform a monitor size update here to avoid doing it on every single window
-        updateMonitorSize(pojav_environ->savedWidth, pojav_environ->savedHeight);
+        updateMonitorSize(env, pojav_environ->savedWidth, pojav_environ->savedHeight);
         // Mark the monitor size as consumed (since GLFW was made aware of it)
         pojav_environ->monitorSizeConsumed = true;
     }
@@ -179,6 +199,8 @@ void pojavStartPumping() {
 
 /** Prepare the library for the next round of new events */
 void pojavStopPumping() {
+    JNIEnv *env = get_glfw_thread_env();
+    (void)env;
     pojav_environ->outEventIndex = pojav_environ->outTargetIndex;
 
     // New events may have arrived while pumping, so remove only the difference before the start and end of execution
@@ -255,8 +277,7 @@ JNIEXPORT jstring JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard(JNI
     LOGD("Debug: Clipboard access is going on\n", pojav_environ->isUseStackQueueCall);
 #endif
 
-    JNIEnv *dalvikEnv;
-    (*pojav_environ->dalvikJavaVMPtr)->AttachCurrentThread(pojav_environ->dalvikJavaVMPtr, &dalvikEnv, NULL);
+    TRY_ATTACH_ENV(dalvikEnv, pojav_environ->dalvikJavaVMPtr, "Failed to attach thread for clipboard\n", return NULL;);
     assert(dalvikEnv != NULL);
     assert(pojav_environ->bridgeClazz != NULL);
 
@@ -275,7 +296,6 @@ JNIEXPORT jstring JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeClipboard(JNI
         (*dalvikEnv)->DeleteLocalRef(dalvikEnv, copyDst);
         (*env)->ReleaseByteArrayElements(env, copySrc, (jbyte *)copySrcC, 0);
     }
-    (*pojav_environ->dalvikJavaVMPtr)->DetachCurrentThread(pojav_environ->dalvikJavaVMPtr);
     return pasteDst;
 }
 
@@ -455,6 +475,9 @@ JNIEXPORT void JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeSetWindowAttrib(
         // If the window is not shown, there is nothing to do yet.
         return;
     }
+    if (pojav_environ->runtimeJavaVMPtr == NULL || pojav_environ->vmGlfwClass == NULL || pojav_environ->method_glftSetWindowAttrib == NULL) {
+        return;
+    }
 
     // We cannot use pojav_environ->runtimeJNIEnvPtr_JRE here because that environment is attached
     // on the thread that loaded pojavexec (which is the thread that first references the GLFW class)
@@ -464,7 +487,7 @@ JNIEXPORT void JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeSetWindowAttrib(
     // in environ for the Android UI thread but this is the only place that uses it
     // (very rarely, only in lifecycle callbacks) so i dont care
 
-    TRY_ATTACH_ENV(jvm_env, pojav_environ->runtimeJavaVMPtr, "nativeSetWindowAttrib failed: %i", return;);
+    TRY_ATTACH_ENV(jvm_env, pojav_environ->runtimeJavaVMPtr, "nativeSetWindowAttrib failed!\n", return;);
 
     (*jvm_env)->CallStaticVoidMethod(
             jvm_env, pojav_environ->vmGlfwClass,

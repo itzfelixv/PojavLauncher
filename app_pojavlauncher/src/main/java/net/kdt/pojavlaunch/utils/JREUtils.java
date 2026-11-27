@@ -30,6 +30,9 @@ import net.kdt.pojavlaunch.multirt.MultiRTUtils;
 import net.kdt.pojavlaunch.multirt.Runtime;
 import net.kdt.pojavlaunch.plugins.FFmpegPlugin;
 import net.kdt.pojavlaunch.prefs.*;
+import net.kdt.pojavlaunch.vulkan.DriverManager;
+import net.kdt.pojavlaunch.vulkan.driver.BuiltinDriver;
+import net.kdt.pojavlaunch.vulkan.driver.Driver;
 import org.lwjgl.glfw.*;
 
 public class JREUtils {
@@ -37,6 +40,7 @@ public class JREUtils {
 
     public static String LD_LIBRARY_PATH;
     public static String jvmLibraryPath;
+    public static boolean useSFPEW = false;
 
     public static String findInLdLibPath(String libName) {
         if(Os.getenv("LD_LIBRARY_PATH")==null) {
@@ -170,6 +174,7 @@ public class JREUtils {
     }
 
     public static void setJavaEnvironment(Activity activity, String jreHome) throws Throwable {
+        useSFPEW = false;
         Map<String, String> envMap = new ArrayMap<>();
         envMap.put("POJAV_NATIVEDIR", NATIVE_LIB_DIR);
         envMap.put("JAVA_HOME", jreHome);
@@ -214,9 +219,51 @@ public class JREUtils {
 
         if(LOCAL_RENDERER != null) {
             envMap.put("POJAV_RENDERER", LOCAL_RENDERER);
-            if(LOCAL_RENDERER.equals("opengles3_ltw")) {
-                envMap.put("LIBGL_ES", "3");
-                envMap.put("POJAVEXEC_EGL","libltw.so"); // Use ANGLE EGL
+            switch (LOCAL_RENDERER) {
+                case "opengles3_ltw":
+                    envMap.put("LIBGL_ES", "3");
+                    envMap.put("POJAVEXEC_EGL", "libltw.so");
+                    break;
+                case "opengles2":
+                    if (Tools.useANGLE) {
+                        envMap.put("LIBGL_GLES", "libGLESv2_angle.so");
+                        envMap.put("LIBGL_EGL", "libEGL_angle.so");
+                        envMap.put("POJAVEXEC_EGL", "libEGL_angle.so");
+                    }
+                    break;
+                case "opengles3_nggl4es":
+                    envMap.put("LIBGL_USE_MC_COLOR", "1");
+                    envMap.put("LIBGL_GL", "31");
+                    envMap.put("LIBGL_ES", "3");
+                    envMap.put("LIBGL_NORMALIZE", "1");
+                    envMap.put("LIBGL_NOERROR", "1");
+                    if (Tools.useANGLE) {
+                        envMap.put("LIBGL_GLES", "libGLESv2_angle.so");
+                        envMap.put("LIBGL_EGL", "libEGL_angle.so");
+                        envMap.put("POJAVEXEC_EGL", "libEGL_angle.so");
+                    }
+                    break;
+                case "opengles3_mobileglues":
+                    File mgDir = new File(Tools.DIR_DATA, "MobileGlues");
+                    FileUtils.ensureDirectorySilently(mgDir);
+                    envMap.put("MG_DIR_PATH", mgDir.getAbsolutePath());
+                    envMap.put("LIBGL_ES", "3");
+                    envMap.put("POJAVEXEC_EGL", "libmobileglues.so");
+                    useSFPEW = "2".equals(ExtraCore.getValue(ExtraConstants.OPEN_GL_VERSION))
+                            && !Tools.hasAngelica(Tools.currentGameDir);
+                    if (useSFPEW) {
+                        envMap.put("SFPEW_EGL", "libmobileglues.so");
+                    }
+                    break;
+                case "opengles3_desktopgl_zink_kopper":
+                    envMap.put("POJAVEXEC_EGL", "libEGL_mesa.so");
+                    envMap.put("LIBGL_ES", "3");
+                    break;
+            }
+            if (LOCAL_RENDERER.contains("zink")) {
+                envMap.put("MESA_GL_VERSION_OVERRIDE",
+                        "2".equals(ExtraCore.getValue(ExtraConstants.OPEN_GL_VERSION)) ? "4.6COMPAT" : "4.6");
+                envMap.put("MESA_GLSL_VERSION_OVERRIDE", "460");
             }
         }
         if(LauncherPreferences.PREF_BIG_CORE_AFFINITY) envMap.put("POJAV_BIG_CORE_AFFINITY", "1");
@@ -242,6 +289,19 @@ public class JREUtils {
 
         if(info.isAdreno() && !PREF_ZINK_PREFER_SYSTEM_DRIVER) {
             envMap.put("POJAV_LOAD_TURNIP", "1");
+            if(LauncherPreferences.PREF_UBWC_WORKAROUND || Tools.shouldUseUBWC()) {
+                envMap.put("FD_DEV_FEATURES", "enable_tp_ubwc_flag_hint=1");
+            }
+            if(LauncherPreferences.PREF_FREEDRENO_SYSMEM) {
+                envMap.put("TU_DEBUG", "sysmem");
+                envMap.put("FD_MESA_DEBUG", "sysmem");
+            }
+            Driver driver = DriverManager.getPreferredDriver();
+            File driverRoot = DriverManager.getDriverRoot(driver);
+            if(!(driver instanceof BuiltinDriver) && driverRoot != null && driver.getMainLibrary() != null) {
+                envMap.put("POJAV_TURNIP_DIR", driverRoot.getAbsolutePath());
+                envMap.put("POJAV_TURNIP_LIB", driver.getMainLibrary());
+            }
         }
 
         readCustomEnv(envMap); // Must be last so it overrides anything the user sets for obvious reasons.
@@ -310,6 +370,8 @@ public class JREUtils {
         // Force LWJGL to use the Freetype library intended for it, instead of using the one
         // that we ship with Java (since it may be older than what's needed)
         userArgs.add("-Dorg.lwjgl.freetype.libname="+ NATIVE_LIB_DIR+"/libfreetype.so");
+        purgeArg(userArgs, "-Dorg.lwjgl.spvc.libname");
+        userArgs.add("-Dorg.lwjgl.spvc.libname=spirv-cross-c-shared");
 
         // Some phones are not using the right number of cores, fix that
         userArgs.add("-XX:ActiveProcessorCount=" + java.lang.Runtime.getRuntime().availableProcessors());
@@ -374,7 +436,8 @@ public class JREUtils {
                 "-Dnet.minecraft.clientmodname=" + Tools.APP_NAME,
                 "-Dfml.earlyprogresswindow=false", //Forge 1.14+ workaround
                 "-Dloader.disable_forked_guis=true",
-                "-Djdk.lang.Process.launchMechanism=FORK" // Default is POSIX_SPAWN which requires starting jspawnhelper, which doesn't work on Android
+                "-Djdk.lang.Process.launchMechanism=FORK", // Default is POSIX_SPAWN which requires starting jspawnhelper, which doesn't work on Android
+                "-Dsodium.checks.issue2561=false"
         ));
         if(LauncherPreferences.PREF_ARC_CAPES) {
             overridableArguments.add("-javaagent:"+new File(Tools.DIR_DATA,"arc_dns_injector/arc_dns_injector.jar").getAbsolutePath()+"=23.95.137.176");
@@ -468,6 +531,12 @@ public class JREUtils {
             case "opengles2_5":
             case "opengles3":
                 renderLibrary = "libgl4es_114.so"; break;
+            case "opengles3_nggl4es":
+                renderLibrary = "libng_gl4es.so"; break;
+            case "opengles3_mobileglues":
+                renderLibrary = "libmobileglues.so"; break;
+            case "opengles3_desktopgl_zink_kopper":
+                renderLibrary = "libglxshim.so"; break;
             case "vulkan_zink": renderLibrary = "libOSMesa.so"; break;
             case "opengles3_ltw" : renderLibrary = "libltw.so"; break;
             default:
@@ -476,11 +545,34 @@ public class JREUtils {
                 break;
         }
 
+        if ("opengles3_mobileglues".equals(LOCAL_RENDERER)) {
+            try {
+                File mgDir = new File(Tools.DIR_DATA, "MobileGlues");
+                FileUtils.ensureDirectorySilently(mgDir);
+                Os.setenv("MG_DIR_PATH", mgDir.getAbsolutePath(), true);
+                Os.setenv("POJAVEXEC_EGL", "libmobileglues.so", true);
+            } catch (ErrnoException e) {
+                Log.e("RENDER_LIBRARY", "Failed to set MobileGlues environment variables", e);
+            }
+        }
+
         if (!dlopen(renderLibrary) && !dlopen(findInLdLibPath(renderLibrary))) {
             Log.e("RENDER_LIBRARY","Failed to load renderer " + renderLibrary + ". Falling back to GL4ES 1.1.4");
             LOCAL_RENDERER = "opengles2";
             renderLibrary = "libgl4es_114.so";
+            try {
+                Os.setenv("POJAV_RENDERER", LOCAL_RENDERER, true);
+                Os.unsetenv("POJAVEXEC_EGL");
+            } catch (ErrnoException ignored) {}
             dlopen(NATIVE_LIB_DIR + "/libgl4es_114.so");
+            return renderLibrary;
+        }
+
+        if (useSFPEW && "opengles3_mobileglues".equals(LOCAL_RENDERER)) {
+            if (dlopen("libSimpleFPEWrapper.so") || dlopen(findInLdLibPath("libSimpleFPEWrapper.so"))) {
+                return "libSimpleFPEWrapper.so";
+            }
+            Log.w("RENDER_LIBRARY", "Failed to load libSimpleFPEWrapper.so, continuing with " + renderLibrary);
         }
         return renderLibrary;
     }

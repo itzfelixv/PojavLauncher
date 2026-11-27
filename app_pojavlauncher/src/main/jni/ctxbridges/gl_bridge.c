@@ -11,6 +11,7 @@
 #include "egl_loader.h"
 
 #define TAG __FILE_NAME__
+#include <unistd.h>
 #include <log.h>
 
 //
@@ -77,7 +78,8 @@ gl_render_window_t* gl_init_context(gl_render_window_t *share) {
 
     {
         EGLBoolean bindResult;
-        if (strncmp(getenv("POJAV_RENDERER"), "opengles3_desktopgl", 19) == 0) {
+        const char* renderer = getenv("POJAV_RENDERER");
+        if (renderer != NULL && strncmp(renderer, "opengles3_desktopgl", 19) == 0) {
             printf("EGLBridge: Binding to desktop OpenGL\n");
             bindResult = eglBindAPI_p(EGL_OPENGL_API);
         } else {
@@ -87,7 +89,8 @@ gl_render_window_t* gl_init_context(gl_render_window_t *share) {
         if (!bindResult) printf("EGLBridge: bind failed: %p\n", eglGetError_p());
     }
 
-    int libgl_es = strtol(getenv("LIBGL_ES"), NULL, 0);
+    const char* libgl_es_str = getenv("LIBGL_ES");
+    int libgl_es = libgl_es_str != NULL ? (int) strtol(libgl_es_str, NULL, 0) : 2;
     if(libgl_es < 0 || libgl_es > INT16_MAX) libgl_es = 2;
     const EGLint egl_context_attributes[] = { EGL_CONTEXT_CLIENT_VERSION, libgl_es, EGL_NONE };
     bundle->context = eglCreateContext_p(g_EglDisplay, bundle->config, share == NULL ? EGL_NO_CONTEXT : share->context, egl_context_attributes);
@@ -101,23 +104,50 @@ gl_render_window_t* gl_init_context(gl_render_window_t *share) {
 }
 
 void gl_swap_surface(gl_render_window_t* bundle) {
-    if(bundle->nativeSurface != NULL) {
-        ANativeWindow_release(bundle->nativeSurface);
-    }
-    if(bundle->surface != NULL) eglDestroySurface_p(g_EglDisplay, bundle->surface);
     if(bundle->newNativeSurface != NULL) {
+        if(bundle->nativeSurface != NULL) {
+            int32_t nativeWindowWidth = ANativeWindow_getWidth(bundle->nativeSurface);
+            int32_t nativeWindowHeight = ANativeWindow_getHeight(bundle->nativeSurface);
+            if((nativeWindowWidth > 0) || (nativeWindowHeight > 0)) {
+                ANativeWindow_release(bundle->nativeSurface);
+                if(bundle->surface != NULL) eglDestroySurface_p(g_EglDisplay, bundle->surface);
+            } else {
+                LOGW("Native surface dimensions (%d x %d) are invalid! Assuming android has already released window.",
+                     nativeWindowWidth, nativeWindowHeight);
+            }
+        } else if(bundle->surface != NULL) {
+            eglDestroySurface_p(g_EglDisplay, bundle->surface);
+        }
         LOGI("Switching to new native surface");
         bundle->nativeSurface = bundle->newNativeSurface;
         bundle->newNativeSurface = NULL;
         ANativeWindow_acquire(bundle->nativeSurface);
         ANativeWindow_setBuffersGeometry(bundle->nativeSurface, 0, 0, bundle->format);
         bundle->surface = eglCreateWindowSurface_p(g_EglDisplay, bundle->config, bundle->nativeSurface, NULL);
-    }else{
-        LOGI("No new native surface, switching to 1x1 pbuffer");
-        bundle->nativeSurface = NULL;
-        const EGLint pbuffer_attrs[] = {EGL_WIDTH, 1 , EGL_HEIGHT, 1, EGL_NONE};
-        bundle->surface = eglCreatePbufferSurface_p(g_EglDisplay, bundle->config, pbuffer_attrs);
+        return;
     }
+
+    usleep(750000); // An overkill amount of time to wait for a surface to finish dying
+    if(bundle->nativeSurface != NULL) {
+        int32_t nativeWindowWidth = ANativeWindow_getWidth(bundle->nativeSurface);
+        int32_t nativeWindowHeight = ANativeWindow_getHeight(bundle->nativeSurface);
+        if((nativeWindowWidth > 0) || (nativeWindowHeight > 0)) {
+            LOGI("Native surface dimensions (%d x %d)\n",
+                 nativeWindowWidth, nativeWindowHeight);
+            ANativeWindow_release(bundle->nativeSurface);
+            if(bundle->surface != NULL) eglDestroySurface_p(g_EglDisplay, bundle->surface);
+        } else {
+            LOGW("Native surface dimensions (%d x %d) are invalid! Assuming given nativeSurface is bad.\n",
+                 nativeWindowWidth, nativeWindowHeight);
+        }
+    } else if(bundle->surface != NULL) {
+        eglDestroySurface_p(g_EglDisplay, bundle->surface);
+    }
+
+    LOGI("No new native surface, switching to 1x1 pbuffer");
+    bundle->nativeSurface = NULL;
+    const EGLint pbuffer_attrs[] = {EGL_WIDTH, 1 , EGL_HEIGHT, 1, EGL_NONE};
+    bundle->surface = eglCreatePbufferSurface_p(g_EglDisplay, bundle->config, pbuffer_attrs);
     //eglMakeCurrent_p(g_EglDisplay, bundle->surface, bundle->surface, bundle->context);
 }
 
@@ -154,6 +184,7 @@ void gl_make_current(gl_render_window_t* bundle) {
 }
 
 void gl_swap_buffers() {
+    if(currentBundle == NULL) return;
     if(currentBundle->state == STATE_RENDERER_NEW_WINDOW) {
         eglMakeCurrent_p(g_EglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); //detach everything to destroy the old EGLSurface
         gl_swap_surface(currentBundle);
@@ -166,6 +197,9 @@ void gl_swap_buffers() {
             currentBundle->newNativeSurface = NULL;
             gl_swap_surface(currentBundle);
             eglMakeCurrent_p(g_EglDisplay, currentBundle->surface, currentBundle->surface, currentBundle->context);
+            if(currentBundle->nativeSurface != NULL && currentBundle->state == STATE_RENDERER_NEW_WINDOW) {
+                currentBundle->state = STATE_RENDERER_ALIVE;
+            }
             LOGI("The window has died, awaiting window change");
     }
 

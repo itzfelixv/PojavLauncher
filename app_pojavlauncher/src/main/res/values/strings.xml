@@ -73,6 +73,9 @@
     <string name="mcl_setting_subtitle_javaargs">Be careful, this may make game crash if modified without knowledge.</string>
     <string name="mcl_setting_category_renderer">Renderer</string>
     <string name="mcl_setting_renderer_gles2_4">Holy GL4ES - (all versions, fast)</string>
+    <string name="mcl_setting_renderer_ng_gl4es">NG-GL4ES (Krypton Wrapper) - (all versions, fast)</string>
+    <string name="mcl_setting_renderer_mobileglues">MobileGlues (OpenGL ES 3) - (all versions, fast)</string>
+    <string name="mcl_setting_renderer_vulkan_kopper_zink">Kopper Zink (Vulkan) - (all versions, fast)</string>
     <string name="mcl_setting_renderer_vulkan_zink">Zink (Vulkan) - (all versions, mid)</string>
     <string name="mcl_setting_renderer_ltw">LTW (OpenGL ES 3) - 1.17+ only</string>
     <string name="mcl_setting_veroption_release">Release</string>
@@ -439,4 +442,19 @@
     <string name="bta_installer_nightly_versions">Nightly BTA versions</string>
     <string name="newdl_extracting_native_libraries">Extracting native libraries (%d/%d)</string>
     <string name="toast_not_available_demo">This is not available in demo mode</string>
+    <string name="ltw_4x_msaa_warning_msg">It appears that you have turned on "Force 4x MSAA" in Developer settings. Please turn it off to avoid rendering issues.</string>
+    <string name="compat_version_not_supported">Your device cannot run this version with GL4ES because no compatible OpenGL ES 3 renderer is available.</string>
+    <string name="compat_sodium_not_supported">Your device cannot run Sodium on this version because no compatible OpenGL ES 3 renderer is available.</string>
+    <string name="renderer_autoswitch_toast">Switched renderer to %s for compatibility</string>
+    <string name="preference_sysmem_title">Force rendering into the system memory</string>
+    <string name="preference_sysmem_summary">Forces Freedreno to render directly into the system memory. Enable if performance is low or you experience rendering issues</string>
+    <string name="preference_ubwc_title">Enable UBWC compression workaround</string>
+    <string name="preference_ubwc_summary">Enables "tp_ubwc_flag_hint" flag needed for select Adreno GPUs (Adreno 740). Enable if you see rendering issues on freedreno or Turnip</string>
+    <string name="preference_vulkan_driver_title">Custom Vulkan driver</string>
+    <string name="preference_vulkan_driver_summary">Select or import an AdrenoTools Vulkan driver (.zip)</string>
+    <string name="vulkan_driver_default">Built-in Turnip</string>
+    <string name="vulkan_driver_import">Import driver (.zip)</string>
+    <string name="vulkan_driver_import_success">Vulkan driver imported successfully</string>
+    <string name="vulkan_driver_import_failed">Failed to import Vulkan driver</string>
+    <string name="vulkan_driver_delete">Delete driver</string>
 </resources>
