@@ -11,6 +11,14 @@
     <!-- Login strings -->
     <string name="login_online_username_hint">Username</string>
     <string name="login_online_login_label">Login</string>
+    <string name="login_elyby_select">Ely.by Account</string>
+    <string name="elyby_login_email_or_username">Email or Username</string>
+    <string name="elyby_login_password">Password</string>
+    <string name="elyby_login_2fa_hint">2FA Code (optional)</string>
+    <string name="elyby_2fa_dialog_title">Two-Factor Authentication</string>
+    <string name="elyby_2fa_dialog_message">This account is protected with 2FA. Enter your 6-digit authenticator code:</string>
+    <string name="elyby_error_invalid_credentials">Invalid Ely.by credentials. Please check your username/email, password, or 2FA code.</string>
+    <string name="elyby_error_session_expired">Your Ely.by session has expired. Please log in again.</string>
 
     <!-- Hint -->
     <string name="hint_control_mapping">"Touch the top center cogwheel to open the context menu ⚙\nTap a button to customize: edit, resize, remove, or change its keybinds."</string>

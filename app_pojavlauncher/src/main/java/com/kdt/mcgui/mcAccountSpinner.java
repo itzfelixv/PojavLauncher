@@ -10,6 +10,7 @@ import android.graphics.Paint;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.text.InputType;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -18,6 +19,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.Toast;
 
@@ -32,6 +34,7 @@ import androidx.core.content.res.ResourcesCompat;
 import net.kdt.pojavlaunch.PojavProfile;
 import net.kdt.pojavlaunch.R;
 import net.kdt.pojavlaunch.Tools;
+import net.kdt.pojavlaunch.authenticator.elyby.ElyByBackgroundLogin;
 import net.kdt.pojavlaunch.authenticator.listener.DoneListener;
 import net.kdt.pojavlaunch.authenticator.listener.ErrorListener;
 import net.kdt.pojavlaunch.authenticator.listener.ProgressListener;
@@ -61,6 +64,8 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
 
     private final List<String> mAccountList = new ArrayList<>(2);
     private MinecraftAccount mSelectecAccount = null;
+    private AccountAdapter mAccountAdapter;
+    private int mIgnoreLayoutSelectionPosition = -1;
 
     /* Display the head of the current profile, here just to allow bitmap recycling */
     private BitmapDrawable mHeadDrawable;
@@ -92,22 +97,71 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
     private final DoneListener mDoneListener = account -> {
         Toast.makeText(getContext(), R.string.main_login_done, Toast.LENGTH_SHORT).show();
 
+        account.clearSkinFaceCache();
+        clearSkinCache(account.username);
+        mSelectecAccount = account;
+        setImageFromSelectedAccount();
+        invalidate();
+
+        boolean inSync = isAccountListInSyncWithDisk();
+        int existingIndex = findAccountIndex(account.username);
+
         // Check if the account being added is not one that is already existing
         // Like login twice on the same mc account...
-        for(String mcAccountName : mAccountList){
-            if(mcAccountName.equals(account.username)) return;
+        if (existingIndex != -1 && inSync) {
+            if (mAccountAdapter != null) {
+                mAccountAdapter.notifyDataSetChanged();
+            }
+            PojavProfile.setCurrentProfile(getContext(), account.username);
+            if (getSelectedItemPosition() != existingIndex) {
+                mIgnoreLayoutSelectionPosition = existingIndex;
+                setSelection(existingIndex, false);
+                post(this::setImageFromSelectedAccount);
+            }
+            return;
         }
 
-        mSelectecAccount = account;
-        invalidate();
+        if (!inSync) {
+            PojavProfile.setCurrentProfile(getContext(), account.username);
+            reloadAccounts(true, 0, false);
+            post(this::setImageFromSelectedAccount);
+            return;
+        }
+
         mAccountList.add(account.username);
-        reloadAccounts(false, mAccountList.size() -1);
+        reloadAccounts(false, mAccountList.size() - 1, false);
+        post(this::setImageFromSelectedAccount);
     };
 
-    private final ErrorListener mErrorListener = errorMessage -> {
+    private final ErrorListener mErrorListener = this::handleLoginError;
+
+    private void handleLoginError(Throwable errorMessage) {
         mLoginBarPaint.setColor(Color.RED);
         Context context = getContext();
-        if(errorMessage instanceof PresentedException) {
+        if (errorMessage instanceof ElyByBackgroundLogin.TwoFactorRequiredException) {
+            ElyByBackgroundLogin.TwoFactorRequiredException ex =
+                    (ElyByBackgroundLogin.TwoFactorRequiredException) errorMessage;
+            EditText totpInput = new EditText(context);
+            totpInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+            totpInput.setSingleLine();
+            totpInput.setHint(R.string.elyby_login_2fa_hint);
+
+            new AlertDialog.Builder(context)
+                    .setTitle(R.string.elyby_2fa_dialog_title)
+                    .setMessage(R.string.elyby_2fa_dialog_message)
+                    .setView(totpInput)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                        String code = totpInput.getText().toString().trim();
+                        if (!code.isEmpty()) {
+                            mLoginBarPaint.setColor(getResources().getColor(R.color.minebutton_color));
+                            invalidate();
+                            new ElyByBackgroundLogin(ex.username, ex.password + ":" + code)
+                                    .performLogin(mProgressListener, mDoneListener, this.mErrorListener);
+                        }
+                    })
+                    .show();
+        } else if (errorMessage instanceof PresentedException) {
             PresentedException exception = (PresentedException) errorMessage;
             Throwable cause = exception.getCause();
             if(cause == null) {
@@ -115,16 +169,26 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
             }else {
                 Tools.showError(context, exception.toString(context), exception.getCause());
             }
-        }else {
+        } else {
             Tools.showError(getContext(), errorMessage);
         }
         invalidate();
-    };
+    }
 
     /* Triggered when we need to do microsoft login */
     private final ExtraListener<Uri> mMicrosoftLoginListener = (key, value) -> {
         mLoginBarPaint.setColor(getResources().getColor(R.color.minebutton_color));
         new MicrosoftBackgroundLogin(false, value.getQueryParameter("code")).performLogin(
+                mProgressListener, mDoneListener, mErrorListener);
+        return false;
+    };
+
+    /* Triggered when we need to perform Ely.by login */
+    private final ExtraListener<String[]> mElyByLoginListener = (key, value) -> {
+        if (value == null || value.length < 2) return false;
+        mLoginBarPaint.setColor(getResources().getColor(R.color.minebutton_color));
+        invalidate();
+        new ElyByBackgroundLogin(value[0], value[1]).performLogin(
                 mProgressListener, mDoneListener, mErrorListener);
         return false;
     };
@@ -159,11 +223,18 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
 
         ExtraCore.addExtraListener(ExtraConstants.MOJANG_LOGIN_TODO, mMojangLoginListener);
         ExtraCore.addExtraListener(ExtraConstants.MICROSOFT_LOGIN_TODO, mMicrosoftLoginListener);
+        ExtraCore.addExtraListener(ExtraConstants.ELYBY_LOGIN_TODO, mElyByLoginListener);
     }
 
 
     @Override
     public final void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+        if (position == mIgnoreLayoutSelectionPosition) {
+            mIgnoreLayoutSelectionPosition = -1;
+            return;
+        }
+        mIgnoreLayoutSelectionPosition = -1;
+
         if(position == 0){  // Add account button
             if(mAccountList.size() > 1){
                 ExtraCore.setValue(ExtraConstants.SELECT_AUTH_METHOD, true);
@@ -193,8 +264,14 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
     }
 
     private void removeAccount(int position) {
-        if(position == 0) return;
-        File accountFile = new File(Tools.DIR_ACCOUNT_NEW, mAccountList.get(position)+".json");
+        if(position <= 0 || position >= mAccountList.size()) return;
+        String username = mAccountList.get(position);
+        MinecraftAccount acc = MinecraftAccount.load(username);
+        if (acc != null && acc.isElyBy) {
+            ElyByBackgroundLogin.invalidateToken(acc);
+        }
+        clearSkinCache(username);
+        File accountFile = new File(Tools.DIR_ACCOUNT_NEW, username + ".json");
         if(accountFile.exists()) accountFile.delete();
         mAccountList.remove(position);
 
@@ -242,32 +319,73 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
         });
     }
 
+    private int findAccountIndex(String username) {
+        if (username == null) return -1;
+        for (int i = 1; i < mAccountList.size(); i++) {
+            if (username.equals(mAccountList.get(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isAccountListInSyncWithDisk() {
+        for (int i = 1; i < mAccountList.size(); i++) {
+            File accountFile = new File(Tools.DIR_ACCOUNT_NEW, mAccountList.get(i) + ".json");
+            if (!accountFile.exists()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public void clearSkinCache(String username) {
+        if (mAccountAdapter != null) {
+            mAccountAdapter.clearSkinCache(username);
+        }
+        if (getAdapter() instanceof AccountAdapter && getAdapter() != mAccountAdapter) {
+            ((AccountAdapter) getAdapter()).clearSkinCache(username);
+        }
+    }
+
     /**
      * Reload the spinner, from memory or from scratch. A default account can be selected
      * @param fromFiles Whether we use files as the source of truth
      * @param overridePosition Force the spinner to be at this position, if not 0
      */
     private void reloadAccounts(boolean fromFiles, int overridePosition){
+        reloadAccounts(fromFiles, overridePosition, true);
+    }
+
+    private void reloadAccounts(boolean fromFiles, int overridePosition, boolean shouldPerformLogin){
         if(fromFiles){
             mAccountList.clear();
 
             mAccountList.add(getContext().getString(R.string.main_add_account));
             File accountFolder = new File(Tools.DIR_ACCOUNT_NEW);
             if(accountFolder.exists()){
-                for (String fileName : accountFolder.list()) {
-                    mAccountList.add(fileName.substring(0, fileName.length() - 5));
+                String[] accountFiles = accountFolder.list();
+                if (accountFiles != null) {
+                    for (String fileName : accountFiles) {
+                        if (fileName.endsWith(".json")) {
+                            mAccountList.add(fileName.substring(0, fileName.length() - 5));
+                        }
+                    }
                 }
             }
         }
 
         String[] accountArray = mAccountList.toArray(new String[0]);
-        AccountAdapter accountAdapter = new AccountAdapter(getContext(), R.layout.item_minecraft_account, accountArray);
-        accountAdapter.setDropDownViewResource(R.layout.item_minecraft_account);
-        setAdapter(accountAdapter);
+        mAccountAdapter = new AccountAdapter(getContext(), R.layout.item_minecraft_account, accountArray);
+        mAccountAdapter.setDropDownViewResource(R.layout.item_minecraft_account);
+        setAdapter(mAccountAdapter);
 
         // Pick what's available, might just be the the add account "button"
         pickAccount(overridePosition == 0 ? -1 : overridePosition);
-        if(mSelectecAccount != null)
+        if (mSelectecAccount != null || !shouldPerformLogin) {
+            mIgnoreLayoutSelectionPosition = getSelectedItemPosition();
+        }
+        if(mSelectecAccount != null && shouldPerformLogin)
             performLogin(mSelectecAccount);
 
         // Remove or add the behavior if needed
@@ -279,6 +397,7 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
         if(minecraftAccount.isLocal()) return;
 
         mLoginBarPaint.setColor(getResources().getColor(R.color.minebutton_color));
+        invalidate();
         if(minecraftAccount.isMicrosoft){
             if(System.currentTimeMillis() > minecraftAccount.expiresAt){
                 // Perform login only if needed
@@ -286,6 +405,10 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
                         .performLogin(mProgressListener, mDoneListener, mErrorListener);
             }
             return;
+        }
+        if(minecraftAccount.isElyBy){
+            new ElyByBackgroundLogin(minecraftAccount)
+                    .performLogin(mProgressListener, mDoneListener, mErrorListener);
         }
     }
 
@@ -311,7 +434,8 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
             selectedAccount = PojavProfile.getCurrentProfileContent(getContext(), null);
             int spinnerPosition = selectedAccount == null
                     ? mAccountList.size() <= 1 ? 0 : 1
-                    : mAccountList.indexOf(selectedAccount.username);
+                    : findAccountIndex(selectedAccount.username);
+            if (spinnerPosition == -1) spinnerPosition = mAccountList.size() <= 1 ? 0 : 1;
             setSelection(spinnerPosition, false);
         }
 
@@ -333,13 +457,16 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
                     mHeadDrawable = new BitmapDrawable(getResources(), bitmap);
                     view.setCompoundDrawables(mHeadDrawable, null, null, null);
                 }else{
+                    mHeadDrawable = null;
                     view.setCompoundDrawables(null, null, null, null);
                 }
                 view.postProcessDrawables();
             }
         }
 
-        if(oldBitmapDrawable != null){
+        if(oldBitmapDrawable != null && oldBitmapDrawable != mHeadDrawable
+                && oldBitmapDrawable.getBitmap() != null
+                && (mHeadDrawable == null || oldBitmapDrawable.getBitmap() != mHeadDrawable.getBitmap())){
             oldBitmapDrawable.getBitmap().recycle();
         }
     }
@@ -349,6 +476,12 @@ public class mcAccountSpinner extends AppCompatSpinner implements AdapterView.On
         private final HashMap<String, Drawable> mImageCache = new HashMap<>();
         public AccountAdapter(@NonNull Context context, int resource, @NonNull String[] objects) {
             super(context, resource, objects);
+        }
+
+        public void clearSkinCache(String username) {
+            if (username != null) {
+                mImageCache.remove(username);
+            }
         }
 
         @Override

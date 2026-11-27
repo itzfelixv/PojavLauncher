@@ -320,6 +320,12 @@ public final class Tools {
         List<String> javaArgList = new ArrayList<>();
 
         getCacioJavaArgs(javaArgList, runtime.javaVersion == 8);
+        if (minecraftAccount.isElyBy) {
+            File authlibFile = new File(Tools.DIR_DATA, "authlib_injector/authlib-injector.jar");
+            if (authlibFile.exists()) {
+                javaArgList.add("-javaagent:" + authlibFile.getAbsolutePath() + "=ely.by");
+            }
+        }
 
         if (versionInfo.logging != null) {
             String configFile = Tools.DIR_DATA + "/security/" + versionInfo.logging.client.file.id.replace("client", "log4j-rce-patch");
